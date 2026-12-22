@@ -9,6 +9,12 @@ their launcher icon, disabling them, or touching a single `Activity`.
 - **UI:** Compose + Material 3, indigo / icy teal / amber dark-first palette
 - **No internet permission, no telemetry, no ads**
 
+## Download
+
+Grab the single **universal APK** (works on all supported devices, Android 12+) from
+[GitHub Releases](https://github.com/GhazalyAbiodun/UltimateFreeze/releases):
+`UltimateFreeze-v1.0.0-universal.apk`.
+
 ## What makes Ultimate Freeze different
 
 - **Launcher-safe by design.** Most "freezer" apps disable, hide or suspend the whole package, so
