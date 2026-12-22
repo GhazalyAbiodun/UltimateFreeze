@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Ultimate Freeze</string>
+    <string name="accessibility_label">Ultimate Freeze exit detector</string>
+    <string name="accessibility_description">Detects when you leave a managed app so Ultimate Freeze can run its 3-layer background lockdown after the app\'s grace period. It listens only to window state changes, never reads screen content, and performs no polling.</string>
+</resources>
