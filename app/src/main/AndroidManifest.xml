@@ -7,6 +7,9 @@
         android:name="android.permission.QUERY_ALL_PACKAGES"
         tools:ignore="QueryAllPackagesPermission" />
 
+    <!-- Required for the authenticated 127.0.0.1 loopback IPC channel to the guard daemon. -->
+    <uses-permission android:name="android.permission.INTERNET" />
+
     <queries>
         <package android:name="moe.shizuku.privileged.api" />
         <intent>

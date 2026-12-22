@@ -57,7 +57,9 @@ class PrivilegedDaemon(
     private val pid: Int,
     private val exec: (String) -> DaemonCommandResult,
     private val activitiesOf: (String) -> Set<String>?,
-    private val canChangeComponents: (String) -> Boolean
+    private val canChangeComponents: (String) -> Boolean,
+    private val isSystemApp: (String) -> Boolean = { false },
+    private val isInputMethod: (String) -> Boolean = { false }
 ) {
     private val token = UUID.randomUUID().toString()
     private val snapshotLock = Any()
@@ -85,6 +87,9 @@ class PrivilegedDaemon(
     @Volatile
     private var watcher: Thread? = null
 
+    @Volatile
+    private var systemVerifier: Thread? = null
+
     fun start() {
         if (running) return
         running = true
@@ -101,6 +106,7 @@ class PrivilegedDaemon(
                 acceptLoop(socket)
             }
         }
+        startSystemVerifier()
     }
 
     fun stop() {
@@ -110,6 +116,8 @@ class PrivilegedDaemon(
         openSockets.forEach { socket -> runCatching { socket.close() } }
         openSockets.clear()
         stopWatcher()
+        systemVerifier?.interrupt()
+        systemVerifier = null
     }
 
     fun infoJson(): String {
@@ -247,6 +255,103 @@ class PrivilegedDaemon(
         watcher = null
     }
 
+    // ---------------------------------------------------------------------------------------------
+    // Respawn verifier (all managed apps, including system apps / keyboards)
+    // ---------------------------------------------------------------------------------------------
+
+    /**
+     * Some packages are restarted by Android bindings even after `am force-stop`: preinstalled
+     * SMS/RCS apps, IMEs, providers, or any app with system-bound services. Every few seconds
+     * inspect all enabled managed packages; if one is running in the background (not the
+     * visible app, not inside its exit grace period, and not a keyboard currently on screen),
+     * force-stop it again. Nothing is done when no managed package is running.
+     */
+    private fun startSystemVerifier() {
+        if (systemVerifier?.isAlive == true) return
+        systemVerifier = thread(start = true, isDaemon = true, name = "ultimate-freeze-daemon-respawn-verifier") {
+            systemVerifierLoop()
+        }
+    }
+
+    private fun systemVerifierLoop() {
+        try {
+            while (running) {
+                Thread.sleep(SYSTEM_VERIFY_INTERVAL_MS)
+                if (!running) break
+                verifyRunningManagedApps()
+            }
+        } catch (_: InterruptedException) {
+            // Stopping.
+        } finally {
+            systemVerifier = null
+        }
+    }
+
+    private fun verifyRunningManagedApps() {
+        val configs = currentSnapshot().configs.values.filter { it.enabled }
+        if (configs.isEmpty()) return
+        val running = runningProcessNames()
+        if (running.isEmpty()) return
+        val actualForeground = detectForegroundPackage()
+        val imeShown = isInputMethodShown()
+        val activeIme = if (imeShown) currentInputMethodPackage() else null
+        val now = System.currentTimeMillis()
+        for (config in configs) {
+            val pkg = config.packageName
+            if (!isProcessRunning(pkg, running)) continue
+            if (actualForeground != null) {
+                if (pkg == actualForeground) continue
+            } else if (pkg == lastForeground) {
+                continue
+            }
+            val deadline = deadlines[pkg]
+            if (deadline != null) {
+                if (now < deadline) continue
+                deadlines.remove(pkg, deadline)
+            }
+            if (imeShown && (pkg == activeIme || isInputMethod(pkg))) continue
+            forceStopStabilized(pkg)
+        }
+    }
+
+    private fun isInputMethodShown(): Boolean {
+        val result = exec(
+            "/system/bin/dumpsys input_method | /system/bin/grep -m 1 'mInputShown=true'"
+        )
+        return result.exitCode == 0 && result.output.contains("mInputShown=true")
+    }
+
+    private fun currentInputMethodPackage(): String? {
+        val result = exec(
+            "/system/bin/dumpsys input_method | /system/bin/grep -m 1 'mCurMethodId='"
+        )
+        if (result.exitCode != 0) return null
+        val value = result.output.substringAfter("mCurMethodId=", "").trim().substringBefore(' ')
+        val pkg = value.substringBefore('/').trim()
+        return pkg.takeIf { it.isNotEmpty() }
+    }
+
+    private fun runningProcessNames(): List<String> {
+        val result = exec("/system/bin/ps -A -o NAME")
+        if (result.exitCode != 0) return emptyList()
+        return result.output.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
+    }
+
+    private fun isProcessRunning(pkg: String, names: List<String>): Boolean =
+        names.any { it == pkg || it.startsWith("$pkg:") }
+
+    private fun isPackageProcessRunning(pkg: String): Boolean =
+        isProcessRunning(pkg, runningProcessNames())
+
+    private fun forceStopStabilized(pkg: String) {
+        repeat(SYSTEM_STOP_ATTEMPTS) { attempt ->
+            exec("/system/bin/am force-stop ${q(pkg)}")
+            if (attempt == SYSTEM_STOP_ATTEMPTS - 1) return
+            runCatching { Thread.sleep(SYSTEM_STOP_DELAY_MS) }
+            if (!isPackageProcessRunning(pkg)) return
+        }
+    }
+
     private fun watcherLoop() {
         try {
             processPendingRestores()
@@ -370,7 +475,11 @@ class PrivilegedDaemon(
             }
         }
 
-        exec("/system/bin/am force-stop ${q(pkg)}")
+        if (isSystemApp(pkg)) {
+            forceStopStabilized(pkg)
+        } else {
+            exec("/system/bin/am force-stop ${q(pkg)}")
+        }
         return config.copy(
             disabledComponents = if (config.disableWakeComponents) disabled else config.disabledComponents,
             wakeComponents = if (config.disableWakeComponents) wakeComponents else emptySet()
@@ -482,6 +591,9 @@ class PrivilegedDaemon(
     private companion object {
         const val MIN_DEBOUNCE_MS = 500L
         const val WATCH_INTERVAL_MS = 1_500L
+        const val SYSTEM_VERIFY_INTERVAL_MS = 5_000L
+        const val SYSTEM_STOP_ATTEMPTS = 3
+        const val SYSTEM_STOP_DELAY_MS = 800L
 
         val RESTRICTED_OPS = listOf(
             "RUN_IN_BACKGROUND",

@@ -3,6 +3,7 @@ package io.github.ghazalyabiodun.ultimatefreeze.shizuku
 import android.content.Context
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
+import android.view.inputmethod.InputMethodManager
 import android.os.Looper
 import android.os.Process as AndroidProcess
 import androidx.annotation.Keep
@@ -45,7 +46,9 @@ class UltimateFreezeUserService : IUltimateFreezeService.Stub {
                 DaemonCommandResult(result.exitCode, result.output)
             },
             activitiesOf = { pkg -> activityClasses(pkg) },
-            canChangeComponents = { pkg -> canChangeComponents(pkg) }
+            canChangeComponents = { pkg -> canChangeComponents(pkg) },
+            isSystemApp = { pkg -> isSystemPackage(pkg) },
+            isInputMethod = { pkg -> isEnabledInputMethod(pkg) }
         ).also { it.start() }
     }
 
@@ -129,12 +132,20 @@ class UltimateFreezeUserService : IUltimateFreezeService.Stub {
         }
 
         // Seal the lockdown: a broadcast/alarm that raced with layers 2-3 must not leave a
-        // freshly started process behind. This is a no-op when nothing restarted the package.
+        // freshly started process behind. Preinstalled/system apps (default SMS/RCS, IMEs)
+        // can be respawned by system bindings almost immediately, so check and re-stop them.
         var sealOk = true
         if (firstStopOk) {
-            val seal = run("/system/bin/am force-stop ${sh(pkg)}")
-            sealOk = seal.succeeded()
-            if (!sealOk) errors.put("final force-stop failed: ${seal.output.oneLineOrExit()}")
+            if (isSystemPackage(pkg)) {
+                sealOk = forceStopSystemStabilized(pkg)
+                if (sealOk) log.put("final force-stop $pkg (system immunity check)") else {
+                    errors.put("final force-stop failed for system app $pkg")
+                }
+            } else {
+                val seal = run("/system/bin/am force-stop ${sh(pkg)}")
+                sealOk = seal.succeeded()
+                if (!sealOk) errors.put("final force-stop failed: ${seal.output.oneLineOrExit()}")
+            }
         }
 
         val forceStopped = firstStopOk && sealOk
@@ -235,9 +246,12 @@ class UltimateFreezeUserService : IUltimateFreezeService.Stub {
         }
         val errors = JSONArray()
         val log = JSONArray()
+        // Device-idle whitelisting makes Android report the EXEMPTED standby bucket (5);
+        // `am set-standby-bucket` accepts active/working_set/frequent/rare/restricted/never
+        // only, so use active as the explicit bucket fallback.
         val commands = listOf(
             "dumpsys deviceidle whitelist +$pkg",
-            "am set-standby-bucket $pkg exempted",
+            "am set-standby-bucket $pkg active",
             "cmd appops set $pkg RUN_IN_BACKGROUND allow",
             "cmd appops set $pkg RUN_ANY_IN_BACKGROUND allow"
         )
@@ -347,6 +361,50 @@ class UltimateFreezeUserService : IUltimateFreezeService.Stub {
             val info = manager.getPackageInfo(pkg, PackageManager.GET_ACTIVITIES)
             info.activities.orEmpty().mapNotNull { it.name }.toSet()
         }.getOrNull()
+    }
+
+    /** Preinstalled / updated system apps can be respawned by Android after force-stop. */
+    private fun isSystemPackage(pkg: String): Boolean {
+        val manager = context?.packageManager ?: return false
+        return runCatching {
+            @Suppress("DEPRECATION")
+            val info = manager.getApplicationInfo(pkg, 0)
+            (info.flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0
+        }.getOrDefault(false)
+    }
+
+    private fun isEnabledInputMethod(pkg: String): Boolean {
+        val manager = context ?: return false
+        return runCatching {
+            val imm = manager.getSystemService(InputMethodManager::class.java)
+            imm?.enabledInputMethodList?.any { it.packageName == pkg } == true
+        }.getOrDefault(false)
+    }
+
+    private fun isPackageProcessRunning(pkg: String): Boolean {
+        val result = run("/system/bin/ps -A -o NAME")
+        if (result.exitCode != 0) return false
+        return result.output.lineSequence().any { raw ->
+            val name = raw.trim()
+            name == pkg || name.startsWith("$pkg:")
+        }
+    }
+
+    /**
+     * Repeats force-stop for system packages that Android immediately respawns through system
+     * bindings (default SMS/RCS service, provider access, input method). Stops as soon as the
+     * package stays dead; capped at three attempts so the binder call never blocks for long.
+     */
+    private fun forceStopSystemStabilized(pkg: String): Boolean {
+        var ok = true
+        repeat(SYSTEM_STOP_ATTEMPTS) { attempt ->
+            val result = run("/system/bin/am force-stop ${sh(pkg)}")
+            if (attempt == 0 && !result.succeeded()) ok = false
+            if (attempt == SYSTEM_STOP_ATTEMPTS - 1) return ok
+            runCatching { Thread.sleep(SYSTEM_STOP_DELAY_MS) }
+            if (!isPackageProcessRunning(pkg)) return ok
+        }
+        return ok
     }
 
     /**
@@ -489,6 +547,8 @@ class UltimateFreezeUserService : IUltimateFreezeService.Stub {
         )
 
         const val COMMAND_TIMEOUT_SECONDS = 20L
+        const val SYSTEM_STOP_ATTEMPTS = 3
+        const val SYSTEM_STOP_DELAY_MS = 800L
 
         const val LAYER3_SHELL_BLOCKED_MESSAGE =
             "Layer 3 unavailable: Android blocks component changes from the non-root Shizuku shell " +

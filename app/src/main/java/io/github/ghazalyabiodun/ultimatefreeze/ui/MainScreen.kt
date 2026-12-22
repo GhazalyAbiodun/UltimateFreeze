@@ -505,6 +505,14 @@ private fun ShizukuHeroCard(
                 HeroStatusChip(dotColor = protectionDot, label = protectionLabel)
             }
 
+            Spacer(Modifier.height(10.dp))
+            Text(
+                text = "Guard daemon runs inside Shizuku, saves your managed list to disk, re-stops apps Android respawns in the background and keeps enforcing exits if Android kills Ultimate Freeze. Self-protection exempts Ultimate Freeze from battery and background limits so the daemon stays reachable.",
+                color = Color.White.copy(alpha = 0.74f),
+                style = MaterialTheme.typography.bodySmall,
+                lineHeight = 17.sp
+            )
+
             Spacer(Modifier.height(14.dp))
             Button(
                 onClick = onAction,

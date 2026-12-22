@@ -7,7 +7,8 @@ their launcher icon, disabling them, or touching a single `Activity`.
 - **Package:** `io.github.ghazalyabiodun.ultimatefreeze`
 - **Min SDK:** 31 (Android 12) · **Target / compile SDK:** 35
 - **UI:** Compose + Material 3, indigo / icy teal / amber dark-first palette
-- **No internet permission, no telemetry, no ads**
+- **No telemetry, no ads, no remote servers** (`INTERNET` is used only for the `127.0.0.1`
+  loopback guard-daemon IPC socket)
 
 ## Download
 
@@ -23,6 +24,9 @@ Grab the single **universal APK** (works on all supported devices, Android 12+) 
   config, and live daemon/self-protection indicators on the hero card.
 - Cut RAM usage: UI list/state/icons are released on leave, trim-memory and `onCleared()`, and
   icons load lazily only for visible rows.
+- Apps that Android respawns through system bindings (preinstalled SMS/RCS, keyboards, providers
+  or any managed package) are force-stopped again by the guard daemon's lightweight respawn
+  verifier. A keyboard still runs while it is visible — that is required to type.
 
 ## What makes Ultimate Freeze different
 
@@ -220,7 +224,7 @@ package only:
 
 ```text
 dumpsys deviceidle whitelist +io.github.ghazalyabiodun.ultimatefreeze
-am set-standby-bucket io.github.ghazalyabiodun.ultimatefreeze exempted
+am set-standby-bucket io.github.ghazalyabiodun.ultimatefreeze active
 cmd appops set io.github.ghazalyabiodun.ultimatefreeze RUN_IN_BACKGROUND allow
 cmd appops set io.github.ghazalyabiodun.ultimatefreeze RUN_ANY_IN_BACKGROUND allow
 ```
@@ -238,7 +242,7 @@ privileged `:freeze` process (pure JDK/`org.json` Kotlin, no Compose/Room/Androi
   startup and reloads it if it changes on disk.
 - **Failover:** while the app IPC socket is connected, the accessibility service + coordinator
   handle event-driven exits with zero polling. Only when the app process is killed and the socket
-  closes does the detached daemon start a low-frequency (2 s) failover watcher using the on-disk
+  closes does the detached daemon start a low-frequency (1.5 s) failover watcher using the on-disk
   config, enforcing the same 3-layer stop engine until reboot or Shizuku stops.
 - **UI indicator:** the hero card shows `Guard daemon: alive & connected · PID …` (or
   reconnect/starting/offline) and `Self-protection: active / pending / off`.
@@ -320,12 +324,18 @@ test fixture package (`testOnly` so Layer 3 is permitted):
 
 - **Layer 3 on non-root Shizuku:** see [Layer 3 platform note](#layer-3-platform-note). Use
   root-mode Shizuku if you need wake-component disabling for regular apps.
+- **Apps and keyboards can be respawned by Android.** Preinstalled apps (default
+  SMS/RCS/messages, IMEs, providers) and any app with system-bound services can be restarted by
+  system bindings even after `am force-stop`; non-root Layer 3 cannot disable their components.
+  Layers 1–2 still apply, and the guard daemon re-stops any running enabled managed app every 5 s
+  unless it is the visible app or inside its grace period. An enabled keyboard must run while it
+  is on screen; it is stopped again once hidden.
 - **Device runtime depends on Shizuku and the accessibility service.** Without Shizuku, enabled
   apps stay **Pending Shizuku** and restores stay **Restore queued** until it reconnects. The
   detached daemon and its config file live until reboot / Shizuku stop; Android may still kill
   Shizuku or revoke Shizuku permission at any time.
 - **Detached failover is best-effort.** While the app process is alive, exits are event-driven via
-  the accessibility service. If Android kills the app process, the daemon falls back to a 2 s
+  the accessibility service. If Android kills the app process, the daemon falls back to a 1.5 s
   foreground check using `dumpsys activity` and the last synced JSON snapshot; transitions during
   the tiny gap before the socket closes may be handled at the next check.
 - **OEM battery managers** may stop Ultimate Freeze or its accessibility service. Reopening the app

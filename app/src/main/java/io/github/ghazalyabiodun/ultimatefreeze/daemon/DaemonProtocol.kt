@@ -16,6 +16,8 @@ data class DaemonSnapshot(
  * the privileged process only loads a tiny set of classes.
  */
 object DaemonProtocol {
+    // The privileged UserService runs under Shizuku's shell UID (2000), which cannot read
+    // app-private storage, so the snapshot lives in shell-writable /data/local/tmp.
     const val CONFIG_PATH = "/data/local/tmp/ultimate_freeze_daemon.json"
 
     const val TYPE_AUTH = "auth"
