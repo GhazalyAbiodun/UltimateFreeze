@@ -1,6 +1,5 @@
 package io.github.ghazalyabiodun.ultimatefreeze.ui
 
-import android.graphics.Bitmap
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -19,19 +18,20 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.graphics.drawable.toBitmap
 import io.github.ghazalyabiodun.ultimatefreeze.data.ManagedAppConfig
 import io.github.ghazalyabiodun.ultimatefreeze.engine.AppRuntimeStatus
 import io.github.ghazalyabiodun.ultimatefreeze.ui.theme.UfBrand
 import io.github.ghazalyabiodun.ultimatefreeze.util.Formats
 
-/** App icon loaded once per visible package, with a brand-gradient monogram fallback. */
+/**
+ * App icon loaded lazily only for visible LazyColumn rows (or the open config sheet), backed by
+ * a small bounded cache that is cleared when the UI is released.
+ */
 @Composable
 fun AppIcon(
     packageName: String,
@@ -41,11 +41,7 @@ fun AppIcon(
 ) {
     val context = LocalContext.current
     val bitmap = remember(packageName) {
-        runCatching {
-            context.packageManager.getApplicationIcon(packageName)
-                .toBitmap(128, 128, Bitmap.Config.ARGB_8888)
-                .asImageBitmap()
-        }.getOrNull()
+        AppIconCache.getOrLoad(context, packageName)
     }
     if (bitmap != null) {
         Image(

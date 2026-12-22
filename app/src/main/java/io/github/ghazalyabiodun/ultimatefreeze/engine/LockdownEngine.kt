@@ -16,6 +16,8 @@ data class LockdownOutcome(
     val forceStopped: Boolean = false,
     val restricted: Boolean = false,
     val disabledComponents: Set<String> = emptySet(),
+    /** Every wake component candidate submitted on this exit, saved for the next exit. */
+    val wakeComponents: Set<String> = emptySet(),
     val errors: List<String> = emptyList(),
     val failure: String? = null
 ) {
@@ -84,7 +86,7 @@ class LockdownEngine(
                 failure = error.message ?: "Privileged UserService is unavailable"
             )
         }
-        return parseLockdown(raw)
+        return parseLockdown(raw, candidates)
     }
 
     suspend fun restoreApp(packageName: String, disabledComponents: Set<String>): ComponentToggleOutcome {
@@ -131,13 +133,14 @@ class LockdownEngine(
         }
     }
 
-    private fun parseLockdown(raw: String): LockdownOutcome = runCatching {
+    private fun parseLockdown(raw: String, wakeComponents: Set<String>): LockdownOutcome = runCatching {
         val json = JSONObject(raw)
         LockdownOutcome(
             invoked = true,
             forceStopped = json.optBoolean("forceStopped", false),
             restricted = json.optBoolean("restricted", false),
             disabledComponents = json.stringList("disabled").toSet(),
+            wakeComponents = wakeComponents,
             errors = json.stringList("errors")
         )
     }.getOrElse { error ->

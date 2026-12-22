@@ -93,6 +93,9 @@ class LockdownCoordinator(
     @Volatile
     private var currentForeground: String? = prefs.getString(KEY_LAST_FOREGROUND, null)
 
+    @Volatile
+    private var foregroundObserver: ((String) -> Unit)? = null
+
     private var imePackages: Set<String> = emptySet()
     private var imePackagesCheckedAt = 0L
     private var started = false
@@ -119,6 +122,20 @@ class LockdownCoordinator(
         }
     }
 
+    /** Foreground package currently tracked by the event-driven exit detector. */
+    fun currentForegroundPackage(): String? = currentForeground
+
+    /** Mirrors resolved foreground transitions to the detached privileged daemon. */
+    fun setForegroundObserver(observer: (String) -> Unit) {
+        foregroundObserver = observer
+    }
+
+    /** Drops small cached lookups when the system asks the process to trim memory. */
+    fun trimMemory() {
+        imePackages = emptySet()
+        imePackagesCheckedAt = 0L
+    }
+
     // ---------------------------------------------------------------------------------------------
     // Foreground tracking (driven exclusively by AppExitAccessibilityService)
     // ---------------------------------------------------------------------------------------------
@@ -131,6 +148,9 @@ class LockdownCoordinator(
         if (packageName.isBlank()) return
         if (isTransientPackage(packageName)) return
 
+        // Keep the detached daemon's failover state in sync with every real window change.
+        runCatching { foregroundObserver?.invoke(packageName) }
+
         val previous = currentForeground
         if (packageName == previous) {
             // Same app, different window/activity. Make sure a restored process reflects the
@@ -138,6 +158,8 @@ class LockdownCoordinator(
             val sameConfig = configs[packageName]
             if (sameConfig?.enabled == true && _runtimeStatus.value[packageName] == null) {
                 onManagedAppEntered(sameConfig)
+            } else if (sameConfig == null) {
+                resolveEnteredPackage(packageName)
             }
             return
         }
@@ -146,15 +168,44 @@ class LockdownCoordinator(
         prefs.edit().putString(KEY_LAST_FOREGROUND, packageName).apply()
 
         if (previous != null) {
-            val previousConfig = configs[previous]
-            if (previousConfig?.enabled == true) {
-                scheduleExitKill(previousConfig)
+            handleLeftPackage(previous)
+        }
+        handleEnteredPackage(packageName)
+    }
+
+    /**
+     * Resolves the left package from the reactive snapshot, falling back to the persisted
+     * DataStore flow when the accessibility event races ahead of the initial config emission.
+     */
+    private fun handleLeftPackage(packageName: String) {
+        val known = configs[packageName]
+        if (known?.enabled == true) {
+            scheduleExitKill(known)
+            return
+        }
+        scope.launch {
+            val fresh = repository.config(packageName) ?: return@launch
+            if (fresh.enabled && currentForeground != packageName) {
+                scheduleExitKill(fresh)
             }
         }
+    }
 
-        val enteredConfig = configs[packageName]
-        if (enteredConfig?.enabled == true) {
-            onManagedAppEntered(enteredConfig)
+    private fun handleEnteredPackage(packageName: String) {
+        val known = configs[packageName]
+        if (known?.enabled == true) {
+            onManagedAppEntered(known)
+            return
+        }
+        resolveEnteredPackage(packageName)
+    }
+
+    private fun resolveEnteredPackage(packageName: String) {
+        scope.launch {
+            val fresh = repository.config(packageName) ?: return@launch
+            if (fresh.enabled && currentForeground == packageName) {
+                onManagedAppEntered(fresh)
+            }
         }
     }
 
@@ -189,14 +240,17 @@ class LockdownCoordinator(
             val thisJob = coroutineContext[Job]
             try {
                 delay(waitMs)
-                if (pendingKillJobs[packageName] === thisJob) {
-                    pendingKillJobs.remove(packageName)
-                }
                 if (currentForeground == packageName) return@launch
+                if (packageEpochs[packageName] != epoch) return@launch
                 performExitLockdown(packageName, epoch)
             } finally {
+                // Always release completed/cancelled bookkeeping so a stale entry can never
+                // block or shadow a fresh exit timer for the same package.
                 if (pendingKillJobs[packageName] === thisJob) {
                     pendingKillJobs.remove(packageName)
+                    if (packageEpochs[packageName] == epoch) {
+                        packageEpochs.remove(packageName)
+                    }
                 }
             }
         }
@@ -259,10 +313,6 @@ class LockdownCoordinator(
             pendingRestores = pendingRestores - packageName
             setStatus(packageName, AppRuntimeStatus.PENDING)
 
-            if (!shizuku.state.value.serviceConnected) {
-                emit("${labelFor(packageName)} saved. Connect Shizuku to enforce the lockdown.", error = true)
-                return
-            }
             if (currentForeground == packageName) {
                 applyForegroundStateLocked(config)
             } else {
@@ -306,7 +356,8 @@ class LockdownCoordinator(
                     0,
                     io.github.ghazalyabiodun.ultimatefreeze.data.ManagedAppConfigCodec.MAX_GRACE_SECONDS
                 ),
-                disabledComponents = existing.disabledComponents
+                disabledComponents = existing.disabledComponents,
+                wakeComponents = existing.wakeComponents
             )
             if (incoming == existing) return
             repository.upsert(incoming)
@@ -316,12 +367,6 @@ class LockdownCoordinator(
                 existing.disableWakeComponents != incoming.disableWakeComponents
             val modeChanged = existing.keepComponentsDisabledWhileClosedOnly != incoming.keepComponentsDisabledWhileClosedOnly
             if (!layersChanged && !modeChanged) return
-
-            if (!shizuku.state.value.serviceConnected) {
-                setStatus(packageName, AppRuntimeStatus.PENDING)
-                emit("Saved. Connect Shizuku to apply the new layers to ${labelFor(packageName)}.", error = true)
-                return
-            }
 
             if (currentForeground == packageName) {
                 if (layersChanged && !incoming.hardLockBackground) {
@@ -340,11 +385,6 @@ class LockdownCoordinator(
         mutex.withLock {
             val config = repository.config(packageName) ?: return
             if (!config.enabled) return
-            if (!shizuku.state.value.serviceConnected) {
-                setStatus(packageName, AppRuntimeStatus.PENDING)
-                emit("Shizuku is not connected. ${labelFor(packageName)} will be locked when it reconnects.", error = true)
-                return
-            }
             cancelPendingKill(packageName)
             bumpEpoch(packageName)
             enforceConfigLocked(config, EnforceReason.MANUAL, announceSuccess = true)
@@ -415,12 +455,13 @@ class LockdownCoordinator(
         val shouldEnableComponents = !config.disableWakeComponents ||
             config.keepComponentsDisabledWhileClosedOnly
         if (!shouldEnableComponents || config.disabledComponents.isEmpty()) return
-        if (!shizuku.state.value.serviceConnected) return
 
         val outcome = engine.enableComponents(packageName, config.disabledComponents)
+        if (!outcome.invoked) return
         val enabled = outcome.enabledOrDisabledComponents
         val remaining = config.disabledComponents - enabled
         if (remaining != config.disabledComponents) {
+            // Keep wakeComponents: the same saved wake set is disabled again on every exit.
             val updated = config.copy(disabledComponents = remaining)
             repository.upsert(updated)
             configs = configs + (packageName to updated)
@@ -453,18 +494,27 @@ class LockdownCoordinator(
         }
 
         // If the component layer is off, restore anything it had disabled before continuing.
-        if (!config.disableWakeComponents && config.disabledComponents.isNotEmpty()) {
-            val enableOutcome = engine.enableComponents(packageName, config.disabledComponents)
-            if (!enableOutcome.invoked) {
-                setStatus(packageName, AppRuntimeStatus.PENDING)
-                if (announceSuccess) {
-                    emit("Shizuku unavailable — ${labelFor(packageName)} will be updated on reconnect.", error = true)
+        if (!config.disableWakeComponents &&
+            (config.disabledComponents.isNotEmpty() || config.wakeComponents.isNotEmpty())
+        ) {
+            if (config.disabledComponents.isNotEmpty()) {
+                val enableOutcome = engine.enableComponents(packageName, config.disabledComponents)
+                if (!enableOutcome.invoked) {
+                    setStatus(packageName, AppRuntimeStatus.PENDING)
+                    if (announceSuccess) {
+                        emit("Shizuku unavailable — ${labelFor(packageName)} will be updated on reconnect.", error = true)
+                    }
+                    return
                 }
-                return
+                val remaining = config.disabledComponents - enableOutcome.enabledOrDisabledComponents
+                if (remaining != config.disabledComponents) {
+                    config = config.copy(disabledComponents = remaining)
+                    repository.upsert(config)
+                    configs = configs + (packageName to config)
+                }
             }
-            val remaining = config.disabledComponents - enableOutcome.enabledOrDisabledComponents
-            if (remaining != config.disabledComponents) {
-                config = config.copy(disabledComponents = remaining)
+            if (config.disabledComponents.isEmpty() && config.wakeComponents.isNotEmpty()) {
+                config = config.copy(wakeComponents = emptySet())
                 repository.upsert(config)
                 configs = configs + (packageName to config)
             }
@@ -480,16 +530,14 @@ class LockdownCoordinator(
         announceSuccess: Boolean = false
     ) {
         val packageName = config.packageName
-        if (!shizuku.state.value.serviceConnected) {
-            setStatus(packageName, AppRuntimeStatus.PENDING)
-            if (announceSuccess) {
-                emit("Shizuku is not connected — ${labelFor(packageName)} will be locked when it reconnects.", error = true)
-            }
-            return
-        }
-
         setStatus(packageName, AppRuntimeStatus.STOPPING)
-        val knownDisabled = if (config.disableWakeComponents) config.disabledComponents else emptySet()
+        // Submit both currently-disabled components and the saved wake set; the engine also
+        // scans fresh. This re-disables saved wake components on every exit, not only on enable.
+        val knownDisabled = if (config.disableWakeComponents) {
+            config.disabledComponents + config.wakeComponents
+        } else {
+            emptySet()
+        }
         val outcome = engine.applyLockdown(config, knownDisabled)
 
         if (!outcome.invoked) {
@@ -504,12 +552,15 @@ class LockdownCoordinator(
         }
 
         if (outcome.applied) {
-            val storedDisabled = if (config.disableWakeComponents) {
-                outcome.disabledComponents
+            val updated = if (config.disableWakeComponents) {
+                config.copy(
+                    enabled = true,
+                    disabledComponents = outcome.disabledComponents,
+                    wakeComponents = outcome.wakeComponents
+                )
             } else {
-                config.disabledComponents
+                config.copy(enabled = true, wakeComponents = emptySet())
             }
-            val updated = config.copy(enabled = true, disabledComponents = storedDisabled)
             repository.upsert(updated)
             configs = configs + (packageName to updated)
             setStatus(packageName, AppRuntimeStatus.LOCKED)
@@ -541,14 +592,6 @@ class LockdownCoordinator(
 
     private suspend fun restoreLocked(config: ManagedAppConfig, announceSuccess: Boolean) {
         val packageName = config.packageName
-        if (!shizuku.state.value.serviceConnected) {
-            setStatus(packageName, AppRuntimeStatus.RESTORE_PENDING)
-            if (announceSuccess) {
-                emit("Shizuku is not connected — restore queued for ${labelFor(packageName)}.", error = true)
-            }
-            return
-        }
-
         setStatus(packageName, AppRuntimeStatus.RESTORING)
         val outcome = engine.restoreApp(packageName, config.disabledComponents)
         if (!outcome.invoked) {
@@ -602,7 +645,7 @@ class LockdownCoordinator(
             val current = newConfigs[packageName]
             if (oldConfig.enabled && (current == null || !current.enabled)) {
                 cancelPendingKill(packageName)
-                bumpEpoch(packageName)
+                packageEpochs.remove(packageName)
             }
         }
 
@@ -621,6 +664,16 @@ class LockdownCoordinator(
             }
         }
         _runtimeStatus.value = nextStatuses
+
+        // If DataStore emitted after the first window event, catch up the foreground app now.
+        val foreground = currentForeground
+        val foregroundConfig = foreground?.let { newConfigs[it] }
+        if (foreground != null &&
+            foregroundConfig?.enabled == true &&
+            _runtimeStatus.value[foreground] == null
+        ) {
+            onManagedAppEntered(foregroundConfig)
+        }
     }
 
     private fun onPendingRestoresChanged(pending: Set<String>) {

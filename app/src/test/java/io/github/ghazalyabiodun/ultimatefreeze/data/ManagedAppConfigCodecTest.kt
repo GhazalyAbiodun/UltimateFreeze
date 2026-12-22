@@ -18,6 +18,7 @@ class ManagedAppConfigCodecTest {
         assertTrue(config.disableWakeComponents)
         assertFalse(config.keepComponentsDisabledWhileClosedOnly)
         assertEquals(emptySet<String>(), config.disabledComponents)
+        assertEquals(emptySet<String>(), config.wakeComponents)
     }
 
     @Test
@@ -33,6 +34,11 @@ class ManagedAppConfigCodecTest {
                 disabledComponents = setOf(
                     "com.example.chat/com.example.chat.BootReceiver",
                     "com.example.chat/com.example.chat.PushService"
+                ),
+                wakeComponents = setOf(
+                    "com.example.chat/com.example.chat.BootReceiver",
+                    "com.example.chat/com.example.chat.PushService",
+                    "com.example.chat/com.example.chat.SyncReceiver"
                 )
             ),
             "com.example.mail" to ManagedAppConfig(

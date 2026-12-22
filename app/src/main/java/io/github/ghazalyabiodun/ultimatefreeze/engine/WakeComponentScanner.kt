@@ -1,6 +1,5 @@
 package io.github.ghazalyabiodun.ultimatefreeze.engine
 
-import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -47,7 +46,6 @@ class WakeComponentScanner(context: Context) {
         packageInfo.receivers.orEmpty().forEach { receiver ->
             val fullName = normalizeClassName(packageName, receiver.name) ?: return@forEach
             if (!receiver.enabled) return@forEach
-            if (!isCurrentlyEnabled(packageManager, packageName, fullName)) return@forEach
             val reason = WakeComponentPolicy.receiverWakeReason(
                 exported = receiver.exported,
                 actions = receiverActions[fullName].orEmpty()
@@ -63,7 +61,6 @@ class WakeComponentScanner(context: Context) {
         packageInfo.services.orEmpty().forEach { service ->
             val fullName = normalizeClassName(packageName, service.name) ?: return@forEach
             if (!service.enabled) return@forEach
-            if (!isCurrentlyEnabled(packageManager, packageName, fullName)) return@forEach
             val actions = serviceActions[fullName].orEmpty()
             val reason = WakeComponentPolicy.serviceWakeReason(
                 exported = service.exported,
@@ -126,18 +123,6 @@ class WakeComponentScanner(context: Context) {
             }
         }
         return result
-    }
-
-    private fun isCurrentlyEnabled(
-        packageManager: PackageManager,
-        packageName: String,
-        fullClassName: String
-    ): Boolean {
-        val state = runCatching {
-            packageManager.getComponentEnabledSetting(ComponentName(packageName, fullClassName))
-        }.getOrDefault(PackageManager.COMPONENT_ENABLED_STATE_DEFAULT)
-        return state == PackageManager.COMPONENT_ENABLED_STATE_DEFAULT ||
-            state == PackageManager.COMPONENT_ENABLED_STATE_ENABLED
     }
 
     private fun normalizeClassName(packageName: String, rawName: String?): String? {

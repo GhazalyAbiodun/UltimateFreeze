@@ -11,4 +11,6 @@ interface IUltimateFreezeService {
     String restoreApp(String packageName, in String[] disabledComponents) = 3;
     String enableComponents(String packageName, in String[] components) = 4;
     String restoreSystemRestrictions(String packageName) = 5;
+    String applySelfProtection(String packageName) = 6;
+    String daemonInfo() = 7;
 }

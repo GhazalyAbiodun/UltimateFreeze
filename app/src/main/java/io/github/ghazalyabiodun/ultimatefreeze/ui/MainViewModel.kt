@@ -17,15 +17,15 @@ import io.github.ghazalyabiodun.ultimatefreeze.util.AccessibilityStatus
 import io.github.ghazalyabiodun.ultimatefreeze.util.AppFilter
 import io.github.ghazalyabiodun.ultimatefreeze.util.AppFilters
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
-import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -98,6 +98,10 @@ class MainViewModel(private val app: UltimateFreezeApp) : ViewModel() {
     private val accessibilityEnabled = MutableStateFlow(false)
     private val shizukuInstalled = MutableStateFlow(false)
 
+    private var loadJob: Job? = null
+    private val _uiState = MutableStateFlow(MainUiState())
+    val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
+
     private val _messages = MutableSharedFlow<UiMessage>(extraBufferCapacity = 24)
     val messages: SharedFlow<UiMessage> = _messages.asSharedFlow()
 
@@ -155,30 +159,33 @@ class MainViewModel(private val app: UltimateFreezeApp) : ViewModel() {
         shizukuInstalled
     ) { state, installed -> ShizukuUiState(state = state, installed = installed) }
 
-    val uiState: StateFlow<MainUiState> = combine(
-        filteredList,
-        shizukuUi,
-        accessibilityEnabled,
-        loadingApps
-    ) { list, shizukuState, detectorEnabled, loading ->
-        MainUiState(
-            items = list.items,
-            totalCount = list.totalCount,
-            userCount = list.userCount,
-            systemCount = list.systemCount,
-            managedCount = list.managedCount,
-            frozenCount = list.frozenCount,
-            inGraceCount = list.inGraceCount,
-            query = list.query,
-            filter = list.filter,
-            configs = list.configs,
-            shizuku = shizukuState,
-            accessibilityEnabled = detectorEnabled,
-            loadingApps = loading
-        )
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), MainUiState())
-
     init {
+        // Keep the UI state flow owned by the ViewModel so leaving the screen can release the
+        // entire rendered list instead of retaining a cached stateIn snapshot in memory.
+        viewModelScope.launch {
+            combine(
+                filteredList,
+                shizukuUi,
+                accessibilityEnabled,
+                loadingApps
+            ) { list, shizukuState, detectorEnabled, loading ->
+                MainUiState(
+                    items = list.items,
+                    totalCount = list.totalCount,
+                    userCount = list.userCount,
+                    systemCount = list.systemCount,
+                    managedCount = list.managedCount,
+                    frozenCount = list.frozenCount,
+                    inGraceCount = list.inGraceCount,
+                    query = list.query,
+                    filter = list.filter,
+                    configs = list.configs,
+                    shizuku = shizukuState,
+                    accessibilityEnabled = detectorEnabled,
+                    loadingApps = loading
+                )
+            }.collect { _uiState.value = it }
+        }
         refreshSystemState()
         reloadApps()
         viewModelScope.launch {
@@ -197,7 +204,9 @@ class MainViewModel(private val app: UltimateFreezeApp) : ViewModel() {
 
     /** Reloads the complete installed-app list (user + system + core). */
     fun reloadApps() {
-        viewModelScope.launch {
+        loadJob?.cancel()
+        loadingApps.value = true
+        loadJob = viewModelScope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching { InstalledAppLoader.load(app) }
             }
@@ -209,6 +218,29 @@ class MainViewModel(private val app: UltimateFreezeApp) : ViewModel() {
             }
             loadingApps.value = false
         }
+    }
+
+    /** Releases the rendered list, query state and icon bitmaps when the UI leaves foreground. */
+    fun releaseUiState() {
+        loadJob?.cancel()
+        loadJob = null
+        installedApps.value = emptyList()
+        loadingApps.value = false
+        AppIconCache.clear()
+        _uiState.value = MainUiState(loadingApps = false)
+    }
+
+    /** Keeps the list but drops decoded icon bitmaps under foreground memory pressure. */
+    fun releaseIconCache() {
+        AppIconCache.clear()
+    }
+
+    override fun onCleared() {
+        loadJob?.cancel()
+        loadJob = null
+        installedApps.value = emptyList()
+        AppIconCache.clear()
+        super.onCleared()
     }
 
     fun setQuery(value: String) {

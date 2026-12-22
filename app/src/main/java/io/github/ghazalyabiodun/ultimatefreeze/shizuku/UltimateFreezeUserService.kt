@@ -6,8 +6,13 @@ import android.content.pm.PackageManager
 import android.os.Looper
 import android.os.Process as AndroidProcess
 import androidx.annotation.Keep
+import io.github.ghazalyabiodun.ultimatefreeze.BuildConfig
+import io.github.ghazalyabiodun.ultimatefreeze.daemon.DaemonCommandResult
+import io.github.ghazalyabiodun.ultimatefreeze.daemon.DaemonProtocol
+import io.github.ghazalyabiodun.ultimatefreeze.daemon.PrivilegedDaemon
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import java.io.BufferedReader
 import java.io.BufferedWriter
 import java.io.IOException
@@ -31,12 +36,27 @@ class UltimateFreezeUserService : IUltimateFreezeService.Stub {
     private val shell = PrivilegedShell()
     private val destroyed = AtomicBoolean(false)
 
+    private val daemon: PrivilegedDaemon by lazy {
+        PrivilegedDaemon(
+            configFile = File(DaemonProtocol.CONFIG_PATH),
+            pid = AndroidProcess.myPid(),
+            exec = { command ->
+                val result = run(command)
+                DaemonCommandResult(result.exitCode, result.output)
+            },
+            activitiesOf = { pkg -> activityClasses(pkg) },
+            canChangeComponents = { pkg -> canChangeComponents(pkg) }
+        ).also { it.start() }
+    }
+
     @Keep
     constructor(providedContext: Context?) : super() {
         if (Looper.getMainLooper() == null) {
             Looper.prepareMainLooper()
         }
         context = resolveContext(providedContext)
+        // Start the detached loopback IPC daemon eagerly so it is ready for the first sync.
+        runCatching { daemon }
     }
 
     constructor() : this(null)
@@ -206,8 +226,44 @@ class UltimateFreezeUserService : IUltimateFreezeService.Stub {
             .toString()
     }
 
+    /** Exempts Ultimate Freeze itself from battery/background restrictions (self-protection). */
+    override fun applySelfProtection(packageName: String?): String {
+        if (destroyed.get()) return errorJson("Service is shutting down")
+        val pkg = packageName?.trim().orEmpty()
+        if (!PrivilegedCommandPolicy.isValidPackage(pkg) || pkg != BuildConfig.APPLICATION_ID) {
+            return errorJson("Self-protection is restricted to Ultimate Freeze itself")
+        }
+        val errors = JSONArray()
+        val log = JSONArray()
+        val commands = listOf(
+            "dumpsys deviceidle whitelist +$pkg",
+            "am set-standby-bucket $pkg exempted",
+            "cmd appops set $pkg RUN_IN_BACKGROUND allow",
+            "cmd appops set $pkg RUN_ANY_IN_BACKGROUND allow"
+        )
+        for (command in commands) {
+            val result = run("/system/bin/$command")
+            if (result.succeeded()) {
+                log.put(command)
+            } else {
+                errors.put("$command failed: ${result.output.oneLineOrExit()}")
+            }
+        }
+        return JSONObject()
+            .put("ok", errors.length() == 0)
+            .put("errors", errors)
+            .put("log", log)
+            .toString()
+    }
+
+    /** Returns loopback IPC endpoint + daemon health. */
+    override fun daemonInfo(): String = runCatching { daemon.infoJson() }.getOrElse { error ->
+        errorJson("Daemon unavailable: ${error.message ?: error.javaClass.simpleName}")
+    }
+
     override fun destroy() {
         if (!destroyed.compareAndSet(false, true)) return
+        runCatching { daemon.stop() }
         runCatching { shell.close() }
         exitProcess(0)
     }

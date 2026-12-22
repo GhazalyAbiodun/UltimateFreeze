@@ -479,7 +479,33 @@ private fun ShizukuHeroCard(
                 lineHeight = 20.sp
             )
 
-            Spacer(Modifier.height(16.dp))
+            val daemonLabel = when {
+                state.daemonIpcConnected ->
+                    "Guard daemon: alive & connected" +
+                        (state.daemonPid?.let { " · PID $it" } ?: "")
+                state.daemonRunning -> "Guard daemon: alive · reconnecting IPC"
+                state.serviceConnected -> "Guard daemon: starting…"
+                else -> "Guard daemon: offline"
+            }
+            val daemonDot = when {
+                state.daemonIpcConnected -> UfBrand.TealBright
+                state.daemonRunning || state.serviceConnected -> UfBrand.AmberLight
+                else -> UfBrand.Rose
+            }
+            val protectionLabel = when {
+                state.selfProtected -> "Self-protection: active"
+                state.serviceConnected -> "Self-protection: pending"
+                else -> "Self-protection: off"
+            }
+            val protectionDot = if (state.selfProtected) UfBrand.TealBright else Color.White.copy(alpha = 0.45f)
+
+            Spacer(Modifier.height(12.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                HeroStatusChip(dotColor = daemonDot, label = daemonLabel)
+                HeroStatusChip(dotColor = protectionDot, label = protectionLabel)
+            }
+
+            Spacer(Modifier.height(14.dp))
             Button(
                 onClick = onAction,
                 enabled = buttonEnabled,
@@ -508,6 +534,35 @@ private fun ShizukuHeroCard(
                 Spacer(Modifier.width(8.dp))
                 Text(text = buttonLabel, fontWeight = FontWeight.Bold)
             }
+        }
+    }
+}
+
+@Composable
+private fun HeroStatusChip(dotColor: Color, label: String) {
+    Surface(
+        color = Color.White.copy(alpha = 0.12f),
+        shape = RoundedCornerShape(50)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                Modifier
+                    .size(6.dp)
+                    .clip(CircleShape)
+                    .background(dotColor)
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(
+                text = label,
+                color = Color.White.copy(alpha = 0.9f),
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }

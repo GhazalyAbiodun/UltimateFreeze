@@ -17,7 +17,12 @@ data class ManagedAppConfig(
     val hardLockBackground: Boolean = true,
     val disableWakeComponents: Boolean = true,
     val keepComponentsDisabledWhileClosedOnly: Boolean = false,
-    val disabledComponents: Set<String> = emptySet()
+    val disabledComponents: Set<String> = emptySet(),
+    /**
+     * Every wake-up receiver/service discovered for this package. Kept across open-window
+     * re-enables so the same saved components are disabled again on every exit.
+     */
+    val wakeComponents: Set<String> = emptySet()
 )
 
 /** JSON codec kept separate from DataStore so it can be exercised by plain JVM tests. */
@@ -37,6 +42,7 @@ object ManagedAppConfigCodec {
                         config.keepComponentsDisabledWhileClosedOnly
                     )
                     .put("disabledComponents", JSONArray(config.disabledComponents.sorted()))
+                    .put("wakeComponents", JSONArray(config.wakeComponents.sorted()))
             )
         }
         return array.toString()
@@ -60,6 +66,15 @@ object ManagedAppConfigCodec {
                             }
                         }
                     }
+                    val wakeArray = obj.optJSONArray("wakeComponents")
+                    val wake = buildSet {
+                        if (wakeArray != null) {
+                            for (componentIndex in 0 until wakeArray.length()) {
+                                val component = wakeArray.optString(componentIndex).trim()
+                                if (component.isNotEmpty()) add(component)
+                            }
+                        }
+                    }
                     put(
                         packageName,
                         ManagedAppConfig(
@@ -72,7 +87,8 @@ object ManagedAppConfigCodec {
                                 "keepComponentsDisabledWhileClosedOnly",
                                 false
                             ),
-                            disabledComponents = disabled
+                            disabledComponents = disabled,
+                            wakeComponents = wake
                         )
                     )
                 }

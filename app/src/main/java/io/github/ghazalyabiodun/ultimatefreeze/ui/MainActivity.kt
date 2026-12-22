@@ -1,5 +1,6 @@
 package io.github.ghazalyabiodun.ultimatefreeze.ui
 
+import android.content.ComponentCallbacks2
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -27,5 +28,19 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         viewModel.refreshSystemState()
         viewModel.reloadApps()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        viewModel.releaseUiState()
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
+            viewModel.releaseUiState()
+        } else {
+            viewModel.releaseIconCache()
+        }
     }
 }

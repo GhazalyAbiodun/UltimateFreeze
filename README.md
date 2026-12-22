@@ -13,7 +13,16 @@ their launcher icon, disabling them, or touching a single `Activity`.
 
 Grab the single **universal APK** (works on all supported devices, Android 12+) from
 [GitHub Releases](https://github.com/GhazalyAbiodun/UltimateFreeze/releases):
-`UltimateFreeze-v1.0.0-universal.apk`.
+`UltimateFreeze-v1.1.0-universal.apk`.
+
+### What's new in v1.1.0
+
+- Fixed repeat lockdowns: saved wake components are re-disabled on every exit, Shizuku
+  auto-rebinds/retries instead of dropping a kill, and pending timer/epoch state is cleaned up.
+- Added self-protection, a detached privileged guard daemon with loopback IPC + on-disk JSON
+  config, and live daemon/self-protection indicators on the hero card.
+- Cut RAM usage: UI list/state/icons are released on leave, trim-memory and `onCleared()`, and
+  icons load lazily only for visible rows.
 
 ## What makes Ultimate Freeze different
 
@@ -34,12 +43,19 @@ Grab the single **universal APK** (works on all supported devices, Android 12+) 
   pending timer; re-entering cancels it, leaving starts it, and expiry re-checks that the app is
   still in the background. Keyboards, permission prompts and other transient system windows never
   count as leaving.
+- **Survives reboot-free background life.** The privileged `UserService` runs in Shizuku daemon
+  mode with a detached guard daemon, self-exempts Ultimate Freeze from battery/background
+  restrictions, mirrors settings to an on-disk JSON snapshot, and keeps enforcing exits if
+  Android kills the UI process.
 - **Honest about Android's rules.** Android 10+ blocks component state changes from the `shell` UID
   for regular apps. Ultimate Freeze **detects this and tells you plainly** instead of pretending
   Layer 3 ran. See [Layer 3 platform note](#layer-3-platform-note).
 - **Tiny, no heavy stack.** No Room, no KSP, no Hilt, no analytics. DataStore Preferences + `org.json`
-  persistence, one persistent `/system/bin/sh` inside a Shizuku `UserService`, and a single
-  coroutine state machine.
+  persistence, one persistent `/system/bin/sh` inside a Shizuku `UserService`, a small pure-JDK
+  guard daemon with zero Compose/AndroidX UI dependencies, and a single coroutine state machine.
+- **Low-RAM UI.** The installed-app list, Compose UI state and icon cache are released when the
+  screen leaves the foreground, on `onTrimMemory()` and in `ViewModel.onCleared()`. Icons are
+  decoded lazily only for visible `LazyColumn` rows — never preloaded for every system app.
 
 ## The 3-layer stop engine
 
@@ -132,9 +148,14 @@ data class ManagedAppConfig(
     val hardLockBackground: Boolean = true,
     val disableWakeComponents: Boolean = true,
     val keepComponentsDisabledWhileClosedOnly: Boolean = false,
-    val disabledComponents: Set<String> = emptySet()
+    val disabledComponents: Set<String> = emptySet(),
+    val wakeComponents: Set<String> = emptySet()
 )
 ```
+
+`wakeComponents` remembers every discovered wake receiver/service independently of
+`disabledComponents`, so open-window mode can re-enable components while the app is on screen and
+the coordinator can still re-disable the same saved set on **every** exit.
 
 - **Grace periods:** Instant (0 s), 10 s, 30 s, 1 m, 2 m, 5 m, and a Custom seconds dialog
   (0–86,400 s). A 500 ms minimum debounce is always enforced.
@@ -145,6 +166,12 @@ data class ManagedAppConfig(
   cancels pending timers, re-enables each tracked component with `pm enable --user 0`, restores
   AppOps to `allow`, and sets the standby bucket to `active`. Partial failures stay in the pending
   restore queue and are retried on reconnect.
+- **Every exit is re-applied:** saved wake components + a fresh manifest scan are submitted on
+  each exit (including launcher/Recents transitions), even if the component layer was re-enabled
+  while the app was open. Completed or cancelled timer jobs and their epochs are always cleaned up.
+- **Shizuku auto-reconnect:** binder death, `onServiceDisconnected`, failed bindings and failed
+  calls automatically unbind, rebind and retry the privileged call so a lockdown is not dropped
+  after the UserService process restarts.
 - **Grace-only edits** don't disturb the current lockdown; layer/mode edits are reconciled
   immediately unless the managed app is on screen (it is never force-stopped by a settings edit).
 
@@ -186,6 +213,36 @@ The privileged `UserService` keeps one persistent `/system/bin/sh` session and p
 command with a marker + exit-code protocol, so the 3-layer lockdown does not fork a new shell per
 action. A watchdog restarts the shell if a command times out.
 
+### Self-protection & detached guard daemon
+
+When Shizuku connects, Ultimate Freeze automatically runs these privileged commands for its own
+package only:
+
+```text
+dumpsys deviceidle whitelist +io.github.ghazalyabiodun.ultimatefreeze
+am set-standby-bucket io.github.ghazalyabiodun.ultimatefreeze exempted
+cmd appops set io.github.ghazalyabiodun.ultimatefreeze RUN_IN_BACKGROUND allow
+cmd appops set io.github.ghazalyabiodun.ultimatefreeze RUN_ANY_IN_BACKGROUND allow
+```
+
+The Shizuku `UserService` is bound with `.daemon(true)` and starts `PrivilegedDaemon` inside the
+privileged `:freeze` process (pure JDK/`org.json` Kotlin, no Compose/Room/AndroidX UI classes):
+
+- **Loopback IPC:** authenticated TCP server on `127.0.0.1` with a random port + one-time token,
+  exposed through `daemonInfo()` on the AIDL binder. The app's `DaemonIpcClient` maintains one
+  socket and pushes reactive DataStore snapshots (managed list, grace, layer toggles, disabled +
+  wake components, pending restores) on every change — no polling. Foreground transitions are
+  mirrored over the same socket.
+- **Disk snapshot:** every sync is written atomically to
+  `/data/local/tmp/ultimate_freeze_daemon.json`. The daemon reads that JSON file directly at
+  startup and reloads it if it changes on disk.
+- **Failover:** while the app IPC socket is connected, the accessibility service + coordinator
+  handle event-driven exits with zero polling. Only when the app process is killed and the socket
+  closes does the detached daemon start a low-frequency (2 s) failover watcher using the on-disk
+  config, enforcing the same 3-layer stop engine until reboot or Shizuku stops.
+- **UI indicator:** the hero card shows `Guard daemon: alive & connected · PID …` (or
+  reconnect/starting/offline) and `Self-protection: active / pending / off`.
+
 ## Building
 
 Requirements: JDK 17+ and the Android SDK with platform 35 and build-tools 35.0.0. Gradle wrapper
@@ -216,9 +273,13 @@ app/src/main/
 │   │   ├── ManagedAppRepository.kt      # DataStore persistence + pending restores
 │   │   └── InstalledAppLoader.kt        # Full installed-app loader + protection flags
 │   ├── shizuku/
-│   │   ├── ShizukuManager.kt            # Binder listeners, permission, UserService binding
-│   │   ├── UltimateFreezeUserService.kt # Privileged 3-layer executor + persistent shell
+│   │   ├── ShizukuManager.kt            # Binder listeners, auto-rebind/retry, daemon(true) binding
+│   │   ├── UltimateFreezeUserService.kt # Privileged 3-layer executor, shell, self-protection
 │   │   └── PrivilegedCommandPolicy.kt   # Validation + shell quoting rules
+│   ├── daemon/
+│   │   ├── DaemonProtocol.kt            # Shared JSON IPC/download snapshot protocol
+│   │   ├── PrivilegedDaemon.kt          # Detached loopback IPC server + disk snapshot + failover
+│   │   └── DaemonIpcClient.kt           # App-side reactive config sync + self-protection trigger
 │   ├── engine/
 │   │   ├── WakeComponentPolicy.kt       # Which receivers/services are wake channels
 │   │   ├── WakeComponentScanner.kt      # PackageManager scanner (never Activities)
@@ -228,11 +289,13 @@ app/src/main/
 │   │   └── AppExitAccessibilityService.kt
 │   ├── util/                            # Formats, filters, accessibility status helper
 │   └── ui/                              # MainActivity, ViewModel, MainScreen, config sheet, theme
+│       └── AppIconCache.kt              # Bounded icon cache (visible rows only, cleared on leave)
 └── res/                                 # Strings, accessibility config, adaptive snowflake icon
 ```
 
-Unit tests (`app/src/test`) cover the JSON codec, grace/format helpers, app filtering, safe
-command/component validation and wake-component policy (receivers + services).
+Unit tests (`app/src/test`) cover the JSON codec (including saved wake components), grace/format
+helpers, app filtering, safe command/component validation, wake-component policy
+(receivers + services), the daemon JSON protocol and loopback IPC/disk persistence.
 
 ## Verified on-device
 
@@ -258,7 +321,13 @@ test fixture package (`testOnly` so Layer 3 is permitted):
 - **Layer 3 on non-root Shizuku:** see [Layer 3 platform note](#layer-3-platform-note). Use
   root-mode Shizuku if you need wake-component disabling for regular apps.
 - **Device runtime depends on Shizuku and the accessibility service.** Without Shizuku, enabled
-  apps stay **Pending Shizuku** and restores stay **Restore queued** until it reconnects.
+  apps stay **Pending Shizuku** and restores stay **Restore queued** until it reconnects. The
+  detached daemon and its config file live until reboot / Shizuku stop; Android may still kill
+  Shizuku or revoke Shizuku permission at any time.
+- **Detached failover is best-effort.** While the app process is alive, exits are event-driven via
+  the accessibility service. If Android kills the app process, the daemon falls back to a 2 s
+  foreground check using `dumpsys activity` and the last synced JSON snapshot; transitions during
+  the tiny gap before the socket closes may be handled at the next check.
 - **OEM battery managers** may stop Ultimate Freeze or its accessibility service. Reopening the app
   rebinds the service and reconciles pending restores and enabled apps. If an OEM force-stops
   Ultimate Freeze, Android may remove its accessibility service from enabled services — re-enable
