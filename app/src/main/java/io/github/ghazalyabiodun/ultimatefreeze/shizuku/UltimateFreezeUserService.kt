@@ -35,6 +35,9 @@ import kotlin.system.exitProcess
 class UltimateFreezeUserService : IUltimateFreezeService.Stub {
     private val context: Context?
     private val shell = PrivilegedShell()
+    private val snapshotWatchdog = Executors.newSingleThreadScheduledExecutor { runnable ->
+        Thread(runnable, "ultimate-freeze-snapshot-watchdog").apply { isDaemon = true }
+    }
     private val destroyed = AtomicBoolean(false)
 
     private val daemon: PrivilegedDaemon by lazy {
@@ -275,8 +278,57 @@ class UltimateFreezeUserService : IUltimateFreezeService.Stub {
         errorJson("Daemon unavailable: ${error.message ?: error.javaClass.simpleName}")
     }
 
+    /**
+     * Returns a compact raw report for the memory / running-services dashboard. Each probe is
+     * bounded with `timeout` so the combined command stays inside the persistent shell's 20 s
+     * watchdog even on a heavily loaded device.
+     */
+    override fun systemSnapshot(): String {
+        if (destroyed.get()) return errorJson("Service is shutting down")
+        val result = captureSystemSnapshot()
+        val raw = result.output
+        if (!raw.contains("__UF_MEMINFO__") || !raw.contains("__UF_MEM__")) {
+            return errorJson("Memory stats unavailable: ${raw.oneLineOrExit()}")
+        }
+        return JSONObject()
+            .put("ok", true)
+            .put("raw", raw)
+            .toString()
+    }
+
+    /**
+     * Runs the read-only dashboard probes in their own short-lived shell so a slow `dumpsys`
+     * never sits in front of a lockdown command queued on the persistent privileged shell.
+     */
+    @Synchronized
+    private fun captureSystemSnapshot(): ShellResult {
+        val process = try {
+            ProcessBuilder("/system/bin/sh", "-c", SNAPSHOT_COMMAND)
+                .redirectErrorStream(true)
+                .start()
+        } catch (error: Exception) {
+            return ShellResult(-1, "could not start snapshot shell: ${error.message ?: error.javaClass.simpleName}")
+        }
+        val watchdog = snapshotWatchdog.schedule(
+            { runCatching { process.destroyForcibly() } },
+            SNAPSHOT_TIMEOUT_SECONDS,
+            TimeUnit.SECONDS
+        )
+        return try {
+            val output = process.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            val exitCode = process.waitFor()
+            ShellResult(exitCode, output.trim())
+        } catch (error: Exception) {
+            ShellResult(-1, "snapshot failed: ${error.message ?: error.javaClass.simpleName}")
+        } finally {
+            watchdog.cancel(false)
+            runCatching { process.destroy() }
+        }
+    }
+
     override fun destroy() {
         if (!destroyed.compareAndSet(false, true)) return
+        runCatching { snapshotWatchdog.shutdownNow() }
         runCatching { daemon.stop() }
         runCatching { shell.close() }
         exitProcess(0)
@@ -547,8 +599,19 @@ class UltimateFreezeUserService : IUltimateFreezeService.Stub {
         )
 
         const val COMMAND_TIMEOUT_SECONDS = 20L
+        const val SNAPSHOT_TIMEOUT_SECONDS = 18L
         const val SYSTEM_STOP_ATTEMPTS = 3
         const val SYSTEM_STOP_DELAY_MS = 800L
+
+        const val SNAPSHOT_COMMAND =
+            "echo __UF_MEMINFO__; " +
+                "grep -E '^(MemTotal|MemFree|MemAvailable|SwapTotal|SwapFree):' /proc/meminfo; " +
+                "echo __UF_SERVICES__; " +
+                "timeout 4 dumpsys activity services 2>/dev/null | grep -E '^[[:space:]]*\\*[[:space:]]+(Restarting[[:space:]]+)?ServiceRecord|^[[:space:]]+(packageName|processName|isForeground)='; " +
+                "echo __UF_MEM__; " +
+                "timeout 8 dumpsys meminfo -c 2>/dev/null | grep -E '^(proc,|oom,|ram,|zram,|tuning,)'; " +
+                "echo __UF_OOM__; " +
+                "timeout 4 dumpsys activity oom 2>/dev/null | grep -E '^[[:space:]]+OOM levels:|^[[:space:]]+-?[0-9]+:|^[[:space:]]+(PERS|Proc) #|^[[:space:]]+(oom:|state:|cached=)'"
 
         const val LAYER3_SHELL_BLOCKED_MESSAGE =
             "Layer 3 unavailable: Android blocks component changes from the non-root Shizuku shell " +

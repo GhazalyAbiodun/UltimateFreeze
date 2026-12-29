@@ -14,7 +14,22 @@ their launcher icon, disabling them, or touching a single `Activity`.
 
 Grab the single **universal APK** (works on all supported devices, Android 12+) from
 [GitHub Releases](https://github.com/GhazalyAbiodun/UltimateFreeze/releases):
-`UltimateFreeze-v1.1.0-universal.apk`.
+`UltimateFreeze-v2.0.0-universal.apk`.
+
+### What's new in v2.0.0
+
+- New **Memory** tab next to **Apps**: live RAM and ZRAM usage, a background-kill threshold card,
+  and a running apps/services list with per-app memory, importance badges and expandable process
+  and service details.
+- The background-kill card shows Android's first cached-app kill line, current headroom, a
+  Normal / Tight / Killing pressure badge and the OOM kill ladder, with a plain note that Ultimate
+  Freeze can stop managed apps before Android does.
+- Polling runs only while the Memory tab is visible. Switching tabs or leaving the app stops the
+  probes and clears the snapshot.
+- Apps tab UI polish: managed-app cards are tighter, with Configure on the same row as the status
+  badges, clearer badge contrast, and stronger contrast for the hero status text.
+- Everything from v1.1.0 is unchanged: the 3-layer stop engine, guard daemon, self-protection,
+  exit detector, keyboard handling, per-app config and restore behavior.
 
 ### What's new in v1.1.0
 
@@ -247,6 +262,31 @@ privileged `:freeze` process (pure JDK/`org.json` Kotlin, no Compose/Room/Androi
 - **UI indicator:** the hero card shows `Guard daemon: alive & connected · PID …` (or
   reconnect/starting/offline) and `Self-protection: active / pending / off`.
 
+### Memory & processes tab
+
+The segmented switcher at the top toggles between **Apps** and **Memory**. The Memory tab pulls one
+read-only report through `systemSnapshot()` on the existing Shizuku `UserService`, using its own
+short-lived shell so the probes never queue in front of a lockdown command:
+
+- **RAM:** `/proc/meminfo` total and available memory, used percentage, and idle free RAM. Usage
+  turns amber at 85% or higher.
+- **ZRAM:** swap used/total, physical RAM used by compressed pages, free swap and compression
+  ratio. Devices without ZRAM swap get a short explanation instead.
+- **Background kills:** reads the OOM levels table from `dumpsys activity oom` and marks the first
+  cached-app kill line (`CACHED_APP_MAX_ADJ`), then compares it with Android's available memory on
+  a total-RAM bar. Shows headroom, a Normal / Tight / Killing badge, five representative steps of
+  the kill ladder, and the `ActivityManager` low-memory threshold. This is Android's estimate;
+  leaving a managed app lets Ultimate Freeze stop it earlier.
+- **Running apps & services:** per-app PSS and swap totals sorted largest first, importance
+  badges, foreground-service badges, process/service counts, and filter chips for **All**,
+  **With services** and **Cached**. Tapping a card expands its processes (PID, PSS, swap, OOM adj,
+  state) and up to 8 service names. Native system processes are summarized as one aggregate row.
+- **Refresh & lifecycle:** a snapshot starts as soon as the tab resumes and refreshes about every
+  4 seconds from the start of each load, with a manual refresh button. Leaving the tab, backgrounding
+  the app or closing the UI cancels the loop and clears the snapshot. Errors keep the last good
+  snapshot on screen with an inline retry banner; a cold failure shows a Retry card that keeps
+  retrying while the tab is open.
+
 ## Building
 
 Requirements: JDK 17+ and the Android SDK with platform 35 and build-tools 35.0.0. Gradle wrapper
@@ -257,6 +297,15 @@ Requirements: JDK 17+ and the Android SDK with platform 35 and build-tools 35.0.
 ```
 
 The debug APK is written to `app/build/outputs/apk/debug/app-debug.apk`.
+
+For a release APK (R8 minified, resources shrunk):
+
+```bash
+./gradlew testDebugUnitTest assembleRelease
+```
+
+The unsigned release APK is written to `app/build/outputs/apk/release/app-release-unsigned.apk`.
+Sign it with `apksigner` and verify it before installing.
 
 Install on a connected device with:
 
@@ -271,7 +320,7 @@ app/src/main/
 ├── AndroidManifest.xml                  # QUERY_ALL_PACKAGES, ShizukuProvider, accessibility service
 ├── aidl/.../IUltimateFreezeService.aidl # UserService binder contract (JSON results)
 ├── java/.../
-│   ├── UltimateFreezeApp.kt             # Application-scoped graph (repo, Shizuku, coordinator)
+│   ├── UltimateFreezeApp.kt             # Application-scoped graph (repo, Shizuku, coordinator, stats)
 │   ├── data/
 │   │   ├── ManagedAppConfig.kt          # Data model + JSON codec
 │   │   ├── ManagedAppRepository.kt      # DataStore persistence + pending restores
@@ -291,15 +340,20 @@ app/src/main/
 │   │   └── LockdownCoordinator.kt       # Foreground tracking, timers, reconciliation, statuses
 │   ├── service/
 │   │   └── AppExitAccessibilityService.kt
+│   ├── system/
+│   │   ├── SystemStats.kt               # Snapshot model + pure Kotlin parser for OOM, meminfo, services
+│   │   └── SystemStatsLoader.kt         # Shizuku snapshot fetch + ActivityManager memory info
 │   ├── util/                            # Formats, filters, accessibility status helper
-│   └── ui/                              # MainActivity, ViewModel, MainScreen, config sheet, theme
+│   └── ui/                              # MainActivity, ViewModel, MainScreen, MemoryScreen, config sheet, theme
 │       └── AppIconCache.kt              # Bounded icon cache (visible rows only, cleared on leave)
 └── res/                                 # Strings, accessibility config, adaptive snowflake icon
 ```
 
 Unit tests (`app/src/test`) cover the JSON codec (including saved wake components), grace/format
 helpers, app filtering, safe command/component validation, wake-component policy
-(receivers + services), the daemon JSON protocol and loopback IPC/disk persistence.
+(receivers + services), the daemon JSON protocol and loopback IPC/disk persistence, plus the
+system stats parser (compact meminfo PSS pass, restarting-service dedupe, cached detection, kill
+threshold/ladder/pressure, and ZRAM-less devices).
 
 ## Verified on-device
 
@@ -322,6 +376,11 @@ test fixture package (`testOnly` so Layer 3 is permitted):
 
 ## Limitations & notes
 
+- **Memory tab figures are live estimates.** Kill lines and the OOM ladder come from the device's
+  own OOM level table; OEM memory managers, ZRAM settings and swap layouts vary. Android may still
+  kill processes in a different order, and managed apps can be stopped earlier by Ultimate Freeze.
+  The Memory tab needs Shizuku permission to read system stats, and polling pauses whenever the
+  tab is not visible.
 - **Layer 3 on non-root Shizuku:** see [Layer 3 platform note](#layer-3-platform-note). Use
   root-mode Shizuku if you need wake-component disabling for regular apps.
 - **Apps and keyboards can be respawned by Android.** Preinstalled apps (default

@@ -1,6 +1,7 @@
 package io.github.ghazalyabiodun.ultimatefreeze.ui
 
 import android.content.Intent
+import android.os.SystemClock
 import android.provider.Settings
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -13,11 +14,13 @@ import io.github.ghazalyabiodun.ultimatefreeze.data.ManagedAppConfigCodec
 import io.github.ghazalyabiodun.ultimatefreeze.engine.AppRuntimeStatus
 import io.github.ghazalyabiodun.ultimatefreeze.shizuku.ShizukuState
 import io.github.ghazalyabiodun.ultimatefreeze.shizuku.ShizukuStatus
+import io.github.ghazalyabiodun.ultimatefreeze.system.SystemSnapshot
 import io.github.ghazalyabiodun.ultimatefreeze.util.AccessibilityStatus
 import io.github.ghazalyabiodun.ultimatefreeze.util.AppFilter
 import io.github.ghazalyabiodun.ultimatefreeze.util.AppFilters
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -26,8 +29,11 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** One row in the app list, combining static package data with live state. */
 data class AppListItem(
@@ -42,6 +48,13 @@ data class AppListItem(
 data class ShizukuUiState(
     val state: ShizukuState = ShizukuState(),
     val installed: Boolean = false
+)
+
+data class MemoryUiState(
+    val snapshot: SystemSnapshot? = null,
+    val loading: Boolean = false,
+    val refreshing: Boolean = false,
+    val error: String? = null
 )
 
 data class MainUiState(
@@ -101,6 +114,12 @@ class MainViewModel(private val app: UltimateFreezeApp) : ViewModel() {
     private var loadJob: Job? = null
     private val _uiState = MutableStateFlow(MainUiState())
     val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
+
+    private val _memoryState = MutableStateFlow(MemoryUiState())
+    val memoryState: StateFlow<MemoryUiState> = _memoryState.asStateFlow()
+    private val memoryRefreshRequests = Channel<Unit>(Channel.CONFLATED)
+    private var monitorJob: Job? = null
+    private var monitoring = false
 
     private val _messages = MutableSharedFlow<UiMessage>(extraBufferCapacity = 24)
     val messages: SharedFlow<UiMessage> = _messages.asSharedFlow()
@@ -220,8 +239,68 @@ class MainViewModel(private val app: UltimateFreezeApp) : ViewModel() {
         }
     }
 
+    /**
+     * Starts live memory polling. Called only while the Memory screen is resumed, so the
+     * shell probes never run in the background once the screen is hidden.
+     */
+    fun startMonitoring() {
+        if (monitoring) return
+        monitoring = true
+        memoryRefreshRequests.tryReceive()
+        monitorJob?.cancel()
+        monitorJob = viewModelScope.launch {
+            if (_memoryState.value.snapshot == null) {
+                _memoryState.update { it.copy(loading = true) }
+            }
+            while (isActive) {
+                val startedAt = SystemClock.elapsedRealtime()
+                val result = app.statsLoader.load()
+                // stopMonitoring() cancels this job and clears the snapshot; do not let an
+                // in-flight binder call write state back after the screen was left.
+                if (!isActive) break
+                result.onSuccess { snapshot ->
+                    _memoryState.value = MemoryUiState(snapshot = snapshot)
+                }.onFailure { error ->
+                    _memoryState.update { current ->
+                        current.copy(
+                            loading = false,
+                            refreshing = false,
+                            error = error.message ?: "Could not read memory stats"
+                        )
+                    }
+                }
+                val manual = withTimeoutOrNull(
+                    (MEMORY_REFRESH_INTERVAL_MS - (SystemClock.elapsedRealtime() - startedAt)).coerceAtLeast(250L)
+                ) {
+                    memoryRefreshRequests.receive()
+                }
+                if (!isActive) break
+                if (manual != null) {
+                    _memoryState.update { it.copy(refreshing = true) }
+                }
+            }
+        }
+    }
+
+    /** Stops polling and releases the snapshot so leaving the screen costs no retained data. */
+    fun stopMonitoring() {
+        monitoring = false
+        monitorJob?.cancel()
+        monitorJob = null
+        memoryRefreshRequests.tryReceive()
+        _memoryState.value = MemoryUiState()
+    }
+
+    /** Requests an immediate snapshot refresh while monitoring is active. */
+    fun refreshMemory() {
+        if (!monitoring) return
+        _memoryState.update { it.copy(refreshing = true) }
+        memoryRefreshRequests.trySend(Unit)
+    }
+
     /** Releases the rendered list, query state and icon bitmaps when the UI leaves foreground. */
     fun releaseUiState() {
+        stopMonitoring()
         loadJob?.cancel()
         loadJob = null
         installedApps.value = emptyList()
@@ -236,6 +315,7 @@ class MainViewModel(private val app: UltimateFreezeApp) : ViewModel() {
     }
 
     override fun onCleared() {
+        stopMonitoring()
         loadJob?.cancel()
         loadJob = null
         installedApps.value = emptyList()
@@ -310,6 +390,10 @@ class MainViewModel(private val app: UltimateFreezeApp) : ViewModel() {
 
     private fun postMessage(text: String, error: Boolean = false) {
         _messages.tryEmit(UiMessage(text = text, isError = error))
+    }
+
+    private companion object {
+        const val MEMORY_REFRESH_INTERVAL_MS = 4_000L
     }
 
     class Factory(private val app: UltimateFreezeApp) : ViewModelProvider.Factory {

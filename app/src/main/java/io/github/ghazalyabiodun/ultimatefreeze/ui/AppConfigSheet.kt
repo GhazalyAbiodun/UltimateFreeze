@@ -540,7 +540,7 @@ private fun DisabledComponentsSection(
     when {
         !config.disableWakeComponents -> {
             Text(
-                text = "Layer 3 is off — no components are disabled by Ultimate Freeze.",
+                text = "Layer 3 is off · no components are disabled by Ultimate Freeze.",
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.onSurfaceVariant
             )

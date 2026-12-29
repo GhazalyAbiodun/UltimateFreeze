@@ -78,4 +78,31 @@ class FormatsTest {
         assertEquals("Layers 1 & 3", Formats.activeLayerLabel(false, true))
         assertEquals("Layer 1 only", Formats.activeLayerLabel(false, false))
     }
+
+    @Test
+    fun formatMemoryKbUsesReadableUnits() {
+        assertEquals("0 KB", Formats.formatMemoryKb(0))
+        assertEquals("0 KB", Formats.formatMemoryKb(-2048))
+        assertEquals("512 KB", Formats.formatMemoryKb(512))
+        assertEquals("1 MB", Formats.formatMemoryKb(1024))
+        assertEquals("2.5 MB", Formats.formatMemoryKb(2_560))
+        assertEquals("12 MB", Formats.formatMemoryKb(12_288))
+        assertEquals("99.5 MB", Formats.formatMemoryKb((99.5 * 1024).toLong()))
+        assertEquals("100 MB", Formats.formatMemoryKb(100 * 1024))
+        assertEquals("150 MB", Formats.formatMemoryKb(150 * 1024))
+        assertEquals("1023 MB", Formats.formatMemoryKb(1023 * 1024))
+        assertEquals("1.00 GB", Formats.formatMemoryKb(1024 * 1024))
+        assertEquals("1.50 GB", Formats.formatMemoryKb((1.5 * 1024 * 1024).toLong()))
+        assertEquals("3.83 GB", Formats.formatMemoryKb(4_018_000))
+    }
+
+    @Test
+    fun formatPercentRoundsAndClampsFractions() {
+        assertEquals("0%", Formats.formatPercent(0f))
+        assertEquals("0%", Formats.formatPercent(-0.2f))
+        assertEquals("74%", Formats.formatPercent(0.739f))
+        assertEquals("85%", Formats.formatPercent(0.85f))
+        assertEquals("100%", Formats.formatPercent(1f))
+        assertEquals("100%", Formats.formatPercent(1.4f))
+    }
 }

@@ -105,7 +105,7 @@ fun InfoBadge(
 fun NeutralBadge(text: String, modifier: Modifier = Modifier) {
     InfoBadge(
         text = text,
-        containerColor = MaterialTheme.colorScheme.surfaceVariant,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
         contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = modifier
     )

@@ -13,4 +13,5 @@ interface IUltimateFreezeService {
     String restoreSystemRestrictions(String packageName) = 5;
     String applySelfProtection(String packageName) = 6;
     String daemonInfo() = 7;
+    String systemSnapshot() = 8;
 }

@@ -1,5 +1,6 @@
 package io.github.ghazalyabiodun.ultimatefreeze.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -16,12 +17,14 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -74,6 +77,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -88,10 +92,23 @@ import io.github.ghazalyabiodun.ultimatefreeze.util.AppFilter
 import io.github.ghazalyabiodun.ultimatefreeze.util.Formats
 import kotlinx.coroutines.flow.collectLatest
 
+private enum class MainTab(val label: String) {
+    APPS("Apps"),
+    MEMORY("Memory")
+}
+
+private val MAIN_TABS = listOf(MainTab.APPS, MainTab.MEMORY)
+
 @Composable
 fun MainScreen(viewModel: MainViewModel) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
+
+    var selectedTabIndex by rememberSaveable { mutableStateOf(0) }
+    val selectedTab = MAIN_TABS[selectedTabIndex.coerceIn(0, MAIN_TABS.lastIndex)]
+    BackHandler(enabled = selectedTab == MainTab.MEMORY) {
+        selectedTabIndex = MAIN_TABS.indexOf(MainTab.APPS)
+    }
 
     var pendingConfirm by remember { mutableStateOf<InstalledApp?>(null) }
     var protectedInfo by remember { mutableStateOf<AppListItem?>(null) }
@@ -133,100 +150,128 @@ fun MainScreen(viewModel: MainViewModel) {
             }
         }
     ) { innerPadding ->
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(
-                start = 16.dp,
-                end = 16.dp,
-                top = innerPadding.calculateTopPadding() + 8.dp,
-                bottom = innerPadding.calculateBottomPadding() + 24.dp
-            ),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(top = innerPadding.calculateTopPadding())
         ) {
-            item(key = "hero") {
-                ShizukuHeroCard(
-                    shizuku = uiState.shizuku,
-                    onAction = viewModel::onShizukuAction
-                )
-            }
-            item(key = "detector") {
-                ExitDetectorCard(
-                    enabled = uiState.accessibilityEnabled,
-                    onOpenSettings = viewModel::openAccessibilitySettings
-                )
-            }
-            item(key = "stats") {
-                StatsRow(
-                    managed = uiState.managedCount,
-                    frozen = uiState.frozenCount,
-                    inGrace = uiState.inGraceCount
-                )
-            }
-            item(key = "search") {
-                SearchField(
-                    query = uiState.query,
-                    onQueryChange = viewModel::setQuery
-                )
-            }
-            item(key = "filters") {
-                FilterChipRow(
-                    selected = uiState.filter,
-                    onSelect = viewModel::setFilter
-                )
-            }
-
-            when {
-                uiState.loadingApps && uiState.totalCount == 0 -> {
-                    item(key = "loading") { LoadingState() }
-                }
-                uiState.items.isEmpty() -> {
-                    item(key = "empty") {
-                        EmptyState(
-                            query = uiState.query,
-                            filter = uiState.filter,
-                            totalCount = uiState.totalCount,
-                            onClear = {
-                                viewModel.setQuery("")
-                                viewModel.setFilter(AppFilter.ALL)
-                            }
-                        )
-                    }
-                }
-                else -> {
-                    item(key = "list-header") {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 4.dp, vertical = 2.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            SectionLabel(text = "Apps", modifier = Modifier.weight(1f))
-                            Text(
-                                text = "Showing ${uiState.items.size} of ${uiState.totalCount}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+            MainTabBar(
+                selected = selectedTab,
+                onSelect = { tab -> selectedTabIndex = MAIN_TABS.indexOf(tab) },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 2.dp)
+            )
+            when (selectedTab) {
+                MainTab.APPS -> {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                        contentPadding = PaddingValues(
+                            start = 16.dp,
+                            end = 16.dp,
+                            top = 8.dp,
+                            bottom = innerPadding.calculateBottomPadding() + 24.dp
+                        ),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        item(key = "hero") {
+                            ShizukuHeroCard(
+                                shizuku = uiState.shizuku,
+                                onAction = viewModel::onShizukuAction
                             )
                         }
-                    }
-                    items(
-                        items = uiState.items,
-                        key = { it.app.packageName }
-                    ) { item ->
-                        AppCard(
-                            item = item,
-                            onToggle = { checked ->
-                                val app = item.app
-                                when {
-                                    app.isProtected -> protectedInfo = item
-                                    checked && (app.isCritical || app.isSystem) -> pendingConfirm = app
-                                    else -> viewModel.setAppEnabled(app.packageName, checked)
+                        item(key = "detector") {
+                            ExitDetectorCard(
+                                enabled = uiState.accessibilityEnabled,
+                                onOpenSettings = viewModel::openAccessibilitySettings
+                            )
+                        }
+                        item(key = "stats") {
+                            StatsRow(
+                                managed = uiState.managedCount,
+                                frozen = uiState.frozenCount,
+                                inGrace = uiState.inGraceCount
+                            )
+                        }
+                        item(key = "search") {
+                            SearchField(
+                                query = uiState.query,
+                                onQueryChange = viewModel::setQuery
+                            )
+                        }
+                        item(key = "filters") {
+                            FilterChipRow(
+                                selected = uiState.filter,
+                                onSelect = viewModel::setFilter
+                            )
+                        }
+
+                        when {
+                            uiState.loadingApps && uiState.totalCount == 0 -> {
+                                item(key = "loading") { LoadingState() }
+                            }
+                            uiState.items.isEmpty() -> {
+                                item(key = "empty") {
+                                    EmptyState(
+                                        query = uiState.query,
+                                        filter = uiState.filter,
+                                        totalCount = uiState.totalCount,
+                                        onClear = {
+                                            viewModel.setQuery("")
+                                            viewModel.setFilter(AppFilter.ALL)
+                                        }
+                                    )
                                 }
-                            },
-                            onConfigure = { selectedPackage = item.app.packageName },
-                            onProtectedClick = { protectedInfo = item }
-                        )
+                            }
+                            else -> {
+                                item(key = "list-header") {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 4.dp, vertical = 2.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        SectionLabel(text = "Apps", modifier = Modifier.weight(1f))
+                                        Text(
+                                            text = "Showing ${uiState.items.size} of ${uiState.totalCount}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                                items(
+                                    items = uiState.items,
+                                    key = { it.app.packageName }
+                                ) { item ->
+                                    AppCard(
+                                        item = item,
+                                        onToggle = { checked ->
+                                            val app = item.app
+                                            when {
+                                                app.isProtected -> protectedInfo = item
+                                                checked && (app.isCritical || app.isSystem) -> pendingConfirm = app
+                                                else -> viewModel.setAppEnabled(app.packageName, checked)
+                                            }
+                                        },
+                                        onConfigure = { selectedPackage = item.app.packageName },
+                                        onProtectedClick = { protectedInfo = item }
+                                    )
+                                }
+                                item(key = "footer") { SafetyFooter() }
+                            }
+                        }
                     }
-                    item(key = "footer") { SafetyFooter() }
+                }
+                MainTab.MEMORY -> {
+                    MemoryScreen(
+                        viewModel = viewModel,
+                        bottomPadding = innerPadding.calculateBottomPadding(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                    )
                 }
             }
         }
@@ -272,6 +317,52 @@ fun MainScreen(viewModel: MainViewModel) {
                 selectedPackage = null
             }
         )
+    }
+}
+
+@Composable
+private fun MainTabBar(
+    selected: MainTab,
+    onSelect: (MainTab) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(18.dp),
+        color = colors.surfaceContainerHigh,
+        border = BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.6f))
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            MAIN_TABS.forEach { tab ->
+                val isSelected = tab == selected
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(if (isSelected) colors.primary else Color.Transparent)
+                        .selectable(
+                            selected = isSelected,
+                            onClick = { onSelect(tab) },
+                            role = Role.Tab
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = tab.label,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                        color = if (isSelected) colors.onPrimary else colors.onSurfaceVariant
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -400,7 +491,7 @@ private fun ShizukuHeroCard(
                         )
                         Text(
                             text = "3-layer stop engine",
-                            color = Color.White.copy(alpha = 0.72f),
+                            color = Color.White.copy(alpha = 0.84f),
                             style = MaterialTheme.typography.labelSmall,
                             maxLines = 1
                         )
@@ -455,7 +546,7 @@ private fun ShizukuHeroCard(
                 Column(Modifier.weight(1f)) {
                     Text(
                         text = "SHIZUKU STATUS",
-                        color = Color.White.copy(alpha = 0.7f),
+                        color = Color.White.copy(alpha = 0.82f),
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.SemiBold,
                         letterSpacing = 0.7.sp
@@ -508,7 +599,7 @@ private fun ShizukuHeroCard(
             Spacer(Modifier.height(10.dp))
             Text(
                 text = "Guard daemon runs inside Shizuku, saves your managed list to disk, re-stops apps Android respawns in the background and keeps enforcing exits if Android kills Ultimate Freeze. Self-protection exempts Ultimate Freeze from battery and background limits so the daemon stays reachable.",
-                color = Color.White.copy(alpha = 0.74f),
+                color = Color.White.copy(alpha = 0.86f),
                 style = MaterialTheme.typography.bodySmall,
                 lineHeight = 17.sp
             )
@@ -615,9 +706,9 @@ private fun ExitDetectorCard(
                     )
                     Text(
                         text = if (enabled) {
-                            "Watching window transitions only — no polling"
+                            "Watching window transitions only · no polling"
                         } else {
-                            "Off — needed to start grace timers when you leave an app"
+                            "Off · needed to start grace timers when you leave an app"
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.onSurfaceVariant
@@ -916,7 +1007,15 @@ private fun AppCard(
     val cardModifier = Modifier
         .fillMaxWidth()
         .then(
-            if (app.isProtected) Modifier.clickable(onClick = onProtectedClick) else Modifier
+            if (app.isProtected) {
+                Modifier.clickable(
+                    onClickLabel = "Why this app is protected",
+                    role = Role.Button,
+                    onClick = onProtectedClick
+                )
+            } else {
+                Modifier
+            }
         )
 
     Card(
@@ -937,7 +1036,7 @@ private fun AppCard(
                     start = 14.dp,
                     end = 10.dp,
                     top = 12.dp,
-                    bottom = if (managed) 4.dp else 12.dp
+                    bottom = 12.dp
                 )
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -982,40 +1081,44 @@ private fun AppCard(
                 )
             }
 
-            if (hasBadges(item)) {
-                FlowRow(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 8.dp, start = 58.dp, end = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    AppBadges(item)
-                }
-            }
-
-            if (managed) {
+            if (hasBadges(item) || managed) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = 2.dp),
-                    horizontalArrangement = Arrangement.End,
+                        .padding(top = 8.dp, start = 58.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    TextButton(
-                        onClick = onConfigure,
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Settings,
-                            contentDescription = null,
-                            modifier = Modifier.size(17.dp)
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text(text = "Configure", fontWeight = FontWeight.SemiBold)
+                    if (hasBadges(item)) {
+                        FlowRow(
+                            modifier = Modifier.weight(1f),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            AppBadges(item)
+                        }
+                    } else {
+                        Spacer(Modifier.weight(1f))
+                    }
+                    if (managed) {
+                        Spacer(Modifier.width(4.dp))
+                        TextButton(
+                            onClick = onConfigure,
+                            modifier = Modifier.heightIn(min = 48.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Settings,
+                                contentDescription = null,
+                                modifier = Modifier.size(17.dp)
+                            )
+                            Spacer(Modifier.width(5.dp))
+                            Text(text = "Configure", fontWeight = FontWeight.SemiBold)
+                        }
                     }
                 }
-            } else if (app.isProtected) {
+            }
+
+            if (!managed && app.isProtected) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1030,7 +1133,7 @@ private fun AppCard(
                     )
                     Spacer(Modifier.width(5.dp))
                     Text(
-                        text = "Protected — Ultimate Freeze never locks this app",
+                        text = "Protected · Ultimate Freeze never locks this app",
                         style = MaterialTheme.typography.labelSmall,
                         color = colors.onSurfaceVariant
                     )

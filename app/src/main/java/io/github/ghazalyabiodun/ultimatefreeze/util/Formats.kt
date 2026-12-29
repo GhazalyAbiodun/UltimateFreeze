@@ -1,5 +1,8 @@
 package io.github.ghazalyabiodun.ultimatefreeze.util
 
+import java.util.Locale
+import kotlin.math.roundToInt
+
 data class GracePreset(val seconds: Int, val label: String)
 
 object Formats {
@@ -53,4 +56,23 @@ object Formats {
     /** Enforces the ~500 ms minimum debounce even when the grace period is Instant (0 s). */
     fun effectiveDelayMs(gracePeriodSeconds: Int): Long =
         maxOf(gracePeriodSeconds.coerceAtLeast(0) * 1_000L, MIN_DEBOUNCE_MS)
+
+    /** Formats a kibibyte figure the way Android reports memory (KB, MB, GB). */
+    fun formatMemoryKb(kb: Long): String {
+        val safe = kb.coerceAtLeast(0L)
+        val mb = safe / 1024.0
+        return when {
+            mb >= 1024.0 -> String.format(Locale.US, "%.2f GB", mb / 1024.0)
+            mb >= 100.0 -> "${(mb).roundToInt()} MB"
+            mb >= 1.0 -> {
+                val text = String.format(Locale.US, "%.1f", mb)
+                "${if (text.endsWith(".0")) text.dropLast(2) else text} MB"
+            }
+            else -> "$safe KB"
+        }
+    }
+
+    /** Formats a 0..1 fraction as a whole percentage. */
+    fun formatPercent(fraction: Float): String =
+        "${(fraction.coerceIn(0f, 1f) * 100f).roundToInt()}%"
 }

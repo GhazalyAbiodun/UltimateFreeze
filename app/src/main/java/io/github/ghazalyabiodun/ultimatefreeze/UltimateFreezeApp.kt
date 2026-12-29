@@ -7,6 +7,7 @@ import io.github.ghazalyabiodun.ultimatefreeze.engine.LockdownCoordinator
 import io.github.ghazalyabiodun.ultimatefreeze.engine.LockdownEngine
 import io.github.ghazalyabiodun.ultimatefreeze.engine.WakeComponentScanner
 import io.github.ghazalyabiodun.ultimatefreeze.shizuku.ShizukuManager
+import io.github.ghazalyabiodun.ultimatefreeze.system.SystemStatsLoader
 import io.github.ghazalyabiodun.ultimatefreeze.ui.AppIconCache
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -35,10 +36,14 @@ class UltimateFreezeApp : Application() {
     lateinit var daemonIpcClient: DaemonIpcClient
         private set
 
+    lateinit var statsLoader: SystemStatsLoader
+        private set
+
     override fun onCreate() {
         super.onCreate()
         repository = ManagedAppRepository(this)
         shizukuManager = ShizukuManager(this)
+        statsLoader = SystemStatsLoader(this, shizukuManager)
         scanner = WakeComponentScanner(this)
         val engine = LockdownEngine(this, shizukuManager, scanner)
         coordinator = LockdownCoordinator(this, repository, shizukuManager, engine, appScope)
